@@ -1,0 +1,2 @@
+-keep class com.vivek.recordflow.data.local.** { *; }
+-keepattributes *Annotation*
