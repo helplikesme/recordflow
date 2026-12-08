@@ -46,10 +46,10 @@ object CsvStatementParser {
 
         val dateCol = findCol(headers, listOf("date", "txn date", "value date")) ?: 0
         val descCol = findCol(headers, listOf("description", "narration", "particulars", "details", "remark")) ?: 1
-        val debitCol = findCol(headers, listOf("debit", "withdrawal", "dr"))
-        val creditCol = findCol(headers, listOf("credit", "deposit", "cr"))
+        val typeCol = findCol(headers, listOf("dr/cr", "cr/dr", "type"))
+        val debitCol = findCol(headers, listOf("debit", "withdrawal", "dr"), excludeIdx = typeCol)
+        val creditCol = findCol(headers, listOf("credit", "deposit", "cr"), excludeIdx = typeCol)
         val amountCol = findCol(headers, listOf("amount", "txn amount"))
-        val typeCol = findCol(headers, listOf("type", "dr/cr", "cr/dr"))
         val balanceCol = findCol(headers, listOf("balance", "closing balance", "avail balance"))
 
         val parsed = mutableListOf<ParsedBankTransaction>()
@@ -106,11 +106,19 @@ object CsvStatementParser {
         )
     }
 
-    private fun findCol(headers: List<String>, candidates: List<String>): Int? {
+    private fun findCol(headers: List<String>, candidates: List<String>, excludeIdx: Int? = null): Int? {
         if (headers.isEmpty()) return null
         for (candidate in candidates) {
-            val idx = headers.indexOfFirst { it == candidate || it.contains(candidate) }
-            if (idx >= 0) return idx
+            val exact = headers.indices.firstOrNull { i ->
+                i != excludeIdx && headers[i] == candidate
+            }
+            if (exact != null) return exact
+        }
+        for (candidate in candidates) {
+            val partial = headers.indices.firstOrNull { i ->
+                i != excludeIdx && headers[i].contains(candidate)
+            }
+            if (partial != null) return partial
         }
         return null
     }
