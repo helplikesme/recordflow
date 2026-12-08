@@ -11,5 +11,5 @@
 - **Consistent APK Signing Setup:** Configured `signingConfigs.release` in `app/build.gradle.kts` + GitHub Actions workflow (`build.yml`) to support seamless in-place APK updates via GitHub Secrets.
 
 ### Fixed
-- **`CsvStatementParser` `Dr/Cr` Column Collision (`c63ffb1`):** Fixed a bug where a `"Dr/Cr"` type column matched `"dr"` and `"cr"` substrings for separate `Debit`/`Credit` amount columns. Now `typeCol` is resolved first and excluded from `debitCol`/`creditCol` matching.
+- **`CsvStatementParser` Column Detection (`c63ffb1`, follow-up):** Fixed two column-matching bugs: (1) `"Dr/Cr"` matching `"dr"`/`"cr"` substrings, and (2) `"Description"` matching `"cr"` (`des-cr-iption`). Now `findCol` uses exact match then word-boundary (`\b`) matching and excludes already-assigned columns (`dateCol`, `descCol`, `typeCol`, `amountCol`, `balanceCol`).
 - **CI Test Visibility (`c63ffb1`):** Enabled `testLogging` (`passed`, `skipped`, `failed`) in `app/build.gradle.kts` for clearer GitHub Actions test diagnostics.

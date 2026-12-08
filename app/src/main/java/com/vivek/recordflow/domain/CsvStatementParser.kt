@@ -47,10 +47,11 @@ object CsvStatementParser {
         val dateCol = findCol(headers, listOf("date", "txn date", "value date")) ?: 0
         val descCol = findCol(headers, listOf("description", "narration", "particulars", "details", "remark")) ?: 1
         val typeCol = findCol(headers, listOf("dr/cr", "cr/dr", "type"))
-        val debitCol = findCol(headers, listOf("debit", "withdrawal", "dr"), excludeIdx = typeCol)
-        val creditCol = findCol(headers, listOf("credit", "deposit", "cr"), excludeIdx = typeCol)
         val amountCol = findCol(headers, listOf("amount", "txn amount"))
         val balanceCol = findCol(headers, listOf("balance", "closing balance", "avail balance"))
+        val reserved = setOfNotNull(dateCol, descCol, typeCol, amountCol, balanceCol)
+        val debitCol = findCol(headers, listOf("debit", "withdrawal", "dr"), excluded = reserved)
+        val creditCol = findCol(headers, listOf("credit", "deposit", "cr"), excluded = reserved)
 
         val parsed = mutableListOf<ParsedBankTransaction>()
         var skipped = 0
@@ -106,19 +107,24 @@ object CsvStatementParser {
         )
     }
 
-    private fun findCol(headers: List<String>, candidates: List<String>, excludeIdx: Int? = null): Int? {
+    private fun findCol(
+        headers: List<String>,
+        candidates: List<String>,
+        excluded: Set<Int> = emptySet()
+    ): Int? {
         if (headers.isEmpty()) return null
         for (candidate in candidates) {
             val exact = headers.indices.firstOrNull { i ->
-                i != excludeIdx && headers[i] == candidate
+                i !in excluded && headers[i] == candidate
             }
             if (exact != null) return exact
         }
         for (candidate in candidates) {
-            val partial = headers.indices.firstOrNull { i ->
-                i != excludeIdx && headers[i].contains(candidate)
+            val wordBoundary = Regex("""\b${Regex.escape(candidate)}\b""")
+            val match = headers.indices.firstOrNull { i ->
+                i !in excluded && wordBoundary.containsMatchIn(headers[i])
             }
-            if (partial != null) return partial
+            if (match != null) return match
         }
         return null
     }
