@@ -11,6 +11,7 @@
 - **Credit Card Camera/Gallery Scan (`CardTextParser`):**
   - Added **Scan Card** in Add Credit Card — extracts only the **last 4 digits**, **expiry**, and **issuer/network** offline (never stores full card number or CVV).
 - **Unit Tests:** Added `PdfStatementParserTest`, `CardTextParserTest`, and expanded `ReceiptTextParserTest`.
+- **R8 Release ProGuard Fix:** Added `-dontwarn` rules in `app/proguard-rules.pro` for optional `pdfbox-android` references (`com.gemalto.jp2.**`, `org.bouncycastle.**`) so signed `assembleRelease` builds cleanly.
 
 ## [Phase 1.0.0] - 2026-12-08
 ### Added (Core Features & Security)
