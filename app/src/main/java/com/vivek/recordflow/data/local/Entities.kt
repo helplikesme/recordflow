@@ -18,12 +18,14 @@ data class BillRecordEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
     val merchant: String,
+    val billedTo: String = "",
     val category: RecordCategory,
     val amountInr: Double,
     val recordDateMillis: Long,
     val expiryDateMillis: Long? = null,
     val paymentSource: String = "Cash / UPI",
     val imagePath: String? = null,
+    val customFieldsJson: String = "{}",
     val notes: String = "",
     val createdAtMillis: Long = System.currentTimeMillis()
 )

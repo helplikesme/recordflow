@@ -5,13 +5,19 @@ import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.vivek.recordflow.data.local.BankAccountEntity
 import com.vivek.recordflow.data.local.BankTransactionEntity
 import com.vivek.recordflow.data.local.BillRecordEntity
 import com.vivek.recordflow.data.local.CreditCardEntity
 import com.vivek.recordflow.data.local.RecordFlowDao
+import com.vivek.recordflow.domain.CardTextParser
 import com.vivek.recordflow.domain.CsvStatementParser
+import com.vivek.recordflow.domain.ParsedCreditCard
 import com.vivek.recordflow.domain.ParsedReceipt
+import com.vivek.recordflow.domain.PdfStatementParser
 import com.vivek.recordflow.domain.ReceiptTextParser
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -27,6 +33,10 @@ class RecordFlowRepository(
     private val context: Context,
     private val dao: RecordFlowDao
 ) {
+    init {
+        runCatching { PDFBoxResourceLoader.init(context.applicationContext) }
+    }
+
     val records: Flow<List<BillRecordEntity>> = dao.observeAllRecords()
     val bankAccounts: Flow<List<BankAccountEntity>> = dao.observeBankAccounts()
     val recentTransactions: Flow<List<BankTransactionEntity>> = dao.observeRecentTransactions()
@@ -52,12 +62,12 @@ class RecordFlowRepository(
     suspend fun deleteCreditCard(card: CreditCardEntity) = dao.deleteCreditCard(card)
 
     /**
-     * Copies a scanned bill image into app-private storage so no external app can access it.
+     * Copies a scanned bill image or PDF into app-private storage so no external app can access it.
      */
-    fun copyImageToPrivateVault(sourceUri: Uri): String? {
+    fun copyFileToPrivateVault(sourceUri: Uri, extension: String = "jpg"): String? {
         return runCatching {
             val billsDir = File(context.filesDir, "bills").apply { mkdirs() }
-            val destFile = File(billsDir, "bill_${UUID.randomUUID()}.jpg")
+            val destFile = File(billsDir, "bill_${UUID.randomUUID()}.$extension")
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 destFile.outputStream().use { output -> input.copyTo(output) }
             } ?: return null
@@ -66,30 +76,68 @@ class RecordFlowRepository(
     }
 
     /**
-     * Runs on-device ML Kit Text Recognition completely offline and parses merchant, amount, and date.
+     * Runs on-device ML Kit Text Recognition completely offline and parses bill details.
      */
     suspend fun scanReceiptOffline(imageUri: Uri): ParsedReceipt? {
+        val rawText = recognizeTextOffline(imageUri) ?: return null
+        return ReceiptTextParser.parse(rawText)
+    }
+
+    /**
+     * Extracts exact selectable text from an offline PDF bill and parses all fields.
+     */
+    fun scanPdfBillOffline(pdfUri: Uri): ParsedReceipt? {
+        val text = extractPdfText(pdfUri) ?: return null
+        return ReceiptTextParser.parse(text)
+    }
+
+    /**
+     * Scans a physical credit card photo offline and extracts only last 4 digits, expiry, and issuer.
+     */
+    suspend fun scanCreditCardOffline(imageUri: Uri): ParsedCreditCard? {
+        val rawText = recognizeTextOffline(imageUri) ?: return null
+        return CardTextParser.parse(rawText)
+    }
+
+    private suspend fun recognizeTextOffline(imageUri: Uri): String? {
         val image = runCatching { InputImage.fromFilePath(context, imageUri) }.getOrNull()
             ?: return null
 
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         return suspendCancellableCoroutine { cont ->
             recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    cont.resume(ReceiptTextParser.parse(visionText.text))
-                }
-                .addOnFailureListener {
-                    cont.resume(null)
-                }
+                .addOnSuccessListener { visionText -> cont.resume(visionText.text) }
+                .addOnFailureListener { cont.resume(null) }
         }
     }
 
-    suspend fun importBankCsv(account: BankAccountEntity, csvUri: Uri): Int {
-        val text = context.contentResolver.openInputStream(csvUri)?.bufferedReader()?.use {
-            it.readText()
-        } ?: return 0
+    private fun extractPdfText(pdfUri: Uri): String? {
+        return runCatching {
+            context.contentResolver.openInputStream(pdfUri)?.use { stream ->
+                PDDocument.load(stream).use { document ->
+                    PDFTextStripper().getText(document)
+                }
+            }
+        }.getOrNull()
+    }
 
-        val parsed = CsvStatementParser.parse(text)
+    /**
+     * Imports either a PDF or CSV bank statement offline.
+     */
+    suspend fun importBankStatement(account: BankAccountEntity, fileUri: Uri): Int {
+        val mime = context.contentResolver.getType(fileUri)?.lowercase() ?: ""
+        val isPdf = mime.contains("pdf") || fileUri.toString().lowercase().endsWith(".pdf")
+
+        val parsed = if (isPdf) {
+            val pdfText = extractPdfText(fileUri) ?: return 0
+            PdfStatementParser.parse(pdfText)
+        } else {
+            val csvText = context.contentResolver.openInputStream(fileUri)?.bufferedReader()?.use {
+                it.readText()
+            } ?: return 0
+            CsvStatementParser.parse(csvText)
+        }
+
         if (parsed.transactions.isEmpty()) return 0
 
         val entities = parsed.transactions.map { tx ->
@@ -107,7 +155,7 @@ class RecordFlowRepository(
     }
 
     /**
-     * Exports all records, bank summaries, cards, and bill images to a user-selected ZIP file.
+     * Exports all records, bank summaries, cards, and bill attachments to a user-selected ZIP file.
      */
     suspend fun exportBackupZip(destUri: Uri): Boolean {
         return runCatching {
@@ -124,13 +172,15 @@ class RecordFlowRepository(
                             put("id", r.id)
                             put("title", r.title)
                             put("merchant", r.merchant)
+                            put("billedTo", r.billedTo)
                             put("category", r.category.name)
                             put("amountInr", r.amountInr)
                             put("recordDateMillis", r.recordDateMillis)
                             put("expiryDateMillis", r.expiryDateMillis)
                             put("paymentSource", r.paymentSource)
+                            put("customFields", runCatching { JSONObject(r.customFieldsJson) }.getOrNull())
                             put("notes", r.notes)
-                            put("imageFile", r.imagePath?.let { File(it).name })
+                            put("attachmentFile", r.imagePath?.let { File(it).name })
                         })
                     }
                 })

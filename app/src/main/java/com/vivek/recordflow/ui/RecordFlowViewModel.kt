@@ -11,6 +11,7 @@ import com.vivek.recordflow.data.local.BillRecordEntity
 import com.vivek.recordflow.data.local.CreditCardEntity
 import com.vivek.recordflow.data.local.RecordCategory
 import com.vivek.recordflow.data.local.RecordFlowDatabase
+import com.vivek.recordflow.domain.ParsedCreditCard
 import com.vivek.recordflow.domain.ParsedReceipt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -36,6 +38,7 @@ data class RecordFlowUiState(
     val expiringSoonRecords: List<BillRecordEntity> = emptyList(),
     val isScanningOcr: Boolean = false,
     val lastOcrResult: ParsedReceipt? = null,
+    val lastCardOcrResult: ParsedCreditCard? = null,
     val pendingImagePath: String? = null,
     val statusMessage: String? = null
 )
@@ -53,6 +56,7 @@ class RecordFlowViewModel(application: Application) : AndroidViewModel(applicati
         val isUnlocked: Boolean = false,
         val isScanningOcr: Boolean = false,
         val lastOcrResult: ParsedReceipt? = null,
+        val lastCardOcrResult: ParsedCreditCard? = null,
         val pendingImagePath: String? = null,
         val statusMessage: String? = null
     )
@@ -91,6 +95,7 @@ class RecordFlowViewModel(application: Application) : AndroidViewModel(applicati
             },
             isScanningOcr = meta.isScanningOcr,
             lastOcrResult = meta.lastOcrResult,
+            lastCardOcrResult = meta.lastCardOcrResult,
             pendingImagePath = meta.pendingImagePath,
             statusMessage = meta.statusMessage
         )
@@ -103,7 +108,7 @@ class RecordFlowViewModel(application: Application) : AndroidViewModel(applicati
     fun scanBillImage(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             localState.update { it.copy(isScanningOcr = true) }
-            val privatePath = repo.copyImageToPrivateVault(uri)
+            val privatePath = repo.copyFileToPrivateVault(uri, extension = "jpg")
             val parsed = repo.scanReceiptOffline(uri)
             localState.update {
                 it.copy(
@@ -116,18 +121,58 @@ class RecordFlowViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun scanBillPdf(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            localState.update { it.copy(isScanningOcr = true) }
+            val privatePath = repo.copyFileToPrivateVault(uri, extension = "pdf")
+            val parsed = repo.scanPdfBillOffline(uri)
+            localState.update {
+                it.copy(
+                    isScanningOcr = false,
+                    lastOcrResult = parsed,
+                    pendingImagePath = privatePath,
+                    statusMessage = if (parsed != null) "PDF bill parsed offline" else "PDF attached (manual entry)"
+                )
+            }
+        }
+    }
+
+    fun scanCreditCardImage(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            localState.update { it.copy(isScanningOcr = true) }
+            val parsed = repo.scanCreditCardOffline(uri)
+            localState.update {
+                it.copy(
+                    isScanningOcr = false,
+                    lastCardOcrResult = parsed,
+                    statusMessage = if (parsed?.lastFourDigits != null) {
+                        "Card ••${parsed.lastFourDigits} detected"
+                    } else {
+                        "Could not read card digits clearly"
+                    }
+                )
+            }
+        }
+    }
+
     fun clearPendingScan() {
         localState.update { it.copy(lastOcrResult = null, pendingImagePath = null) }
+    }
+
+    fun clearPendingCardScan() {
+        localState.update { it.copy(lastCardOcrResult = null) }
     }
 
     fun saveRecord(
         title: String,
         merchant: String,
+        billedTo: String,
         category: RecordCategory,
         amountInr: Double,
         recordDateMillis: Long,
         warrantyMonths: Int?,
         paymentSource: String,
+        customFields: Map<String, String>,
         notes: String
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -137,16 +182,24 @@ class RecordFlowViewModel(application: Application) : AndroidViewModel(applicati
                     add(Calendar.MONTH, months)
                 }.timeInMillis
             }
+            val fieldsJson = JSONObject().apply {
+                customFields.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank()) put(k.trim(), v.trim())
+                }
+            }.toString()
+
             repo.saveBillRecord(
                 BillRecordEntity(
                     title = title.ifBlank { merchant.ifBlank { "Bill Record" } },
                     merchant = merchant.ifBlank { "Offline Bill" },
+                    billedTo = billedTo.trim(),
                     category = category,
                     amountInr = amountInr,
                     recordDateMillis = recordDateMillis,
                     expiryDateMillis = expiry,
                     paymentSource = paymentSource,
                     imagePath = localState.value.pendingImagePath,
+                    customFieldsJson = fieldsJson,
                     notes = notes
                 )
             )
@@ -188,13 +241,13 @@ class RecordFlowViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun importCsvForBank(account: BankAccountEntity, csvUri: Uri) {
+    fun importStatementForBank(account: BankAccountEntity, fileUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            val count = repo.importBankCsv(account, csvUri)
+            val count = repo.importBankStatement(account, fileUri)
             localState.update {
                 it.copy(
                     statusMessage = if (count > 0) "Imported $count transactions for ${account.bankName}"
-                    else "No valid transactions found in CSV"
+                    else "No valid transactions found in statement"
                 )
             }
         }
@@ -221,7 +274,7 @@ class RecordFlowViewModel(application: Application) : AndroidViewModel(applicati
                     dueDay = dueDay.coerceIn(1, 31)
                 )
             )
-            localState.update { it.copy(statusMessage = "Credit card added") }
+            localState.update { it.copy(lastCardOcrResult = null, statusMessage = "Credit card added") }
         }
     }
 

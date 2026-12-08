@@ -12,8 +12,8 @@ android {
         applicationId = "com.vivek.recordflow"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -110,6 +110,9 @@ dependencies {
 
     // On-device Offline OCR (no internet required)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // Offline PDF text extraction (for PDF bills & bank statements)
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")

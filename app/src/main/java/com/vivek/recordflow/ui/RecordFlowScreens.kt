@@ -22,11 +22,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
@@ -65,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,9 +82,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.vivek.recordflow.data.local.BankAccountEntity
+import com.vivek.recordflow.data.local.BankTransactionEntity
 import com.vivek.recordflow.data.local.BillRecordEntity
 import com.vivek.recordflow.data.local.CreditCardEntity
 import com.vivek.recordflow.data.local.RecordCategory
+import org.json.JSONObject
 import java.io.File
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -125,11 +131,10 @@ fun RecordFlowApp(viewModel: RecordFlowViewModel) {
     var showAddBankDialog by remember { mutableStateOf(false) }
     var showAddCardDialog by remember { mutableStateOf(false) }
     var recordPendingDelete by remember { mutableStateOf<BillRecordEntity?>(null) }
-    var bankForCsvImport by remember { mutableStateOf<BankAccountEntity?>(null) }
+    var bankForImport by remember { mutableStateOf<BankAccountEntity?>(null) }
     var cardForSpend by remember { mutableStateOf<CreditCardEntity?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -137,13 +142,13 @@ fun RecordFlowApp(viewModel: RecordFlowViewModel) {
         if (uri != null) viewModel.exportBackup(uri)
     }
 
-    val csvLauncher = rememberLauncherForActivityResult(
+    val statementLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        val targetBank = bankForCsvImport
-        bankForCsvImport = null
+        val targetBank = bankForImport
+        bankForImport = null
         if (uri != null && targetBank != null) {
-            viewModel.importCsvForBank(targetBank, uri)
+            viewModel.importStatementForBank(targetBank, uri)
         }
     }
 
@@ -156,13 +161,14 @@ fun RecordFlowApp(viewModel: RecordFlowViewModel) {
     if (showAddBillDialog) {
         AddBillDialog(
             state = state,
-            onScanUri = viewModel::scanBillImage,
+            onScanImage = viewModel::scanBillImage,
+            onScanPdf = viewModel::scanBillPdf,
             onDismiss = {
                 viewModel.clearPendingScan()
                 showAddBillDialog = false
             },
-            onSave = { title, merchant, cat, amt, dateMs, warrantyMonths, source, notes ->
-                viewModel.saveRecord(title, merchant, cat, amt, dateMs, warrantyMonths, source, notes)
+            onSave = { title, merchant, billedTo, cat, amt, dateMs, warrantyMonths, source, customFields, notes ->
+                viewModel.saveRecord(title, merchant, billedTo, cat, amt, dateMs, warrantyMonths, source, customFields, notes)
                 showAddBillDialog = false
             }
         )
@@ -180,7 +186,12 @@ fun RecordFlowApp(viewModel: RecordFlowViewModel) {
 
     if (showAddCardDialog) {
         AddCardDialog(
-            onDismiss = { showAddCardDialog = false },
+            state = state,
+            onScanCard = viewModel::scanCreditCardImage,
+            onDismiss = {
+                viewModel.clearPendingCardScan()
+                showAddCardDialog = false
+            },
             onSave = { name, bank, last4, limit, spend, billDay, dueDay ->
                 viewModel.addCreditCard(name, bank, last4, limit, spend, billDay, dueDay)
                 showAddCardDialog = false
@@ -193,7 +204,7 @@ fun RecordFlowApp(viewModel: RecordFlowViewModel) {
             onDismissRequest = { recordPendingDelete = null },
             icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Delete this record?") },
-            text = { Text("Warning: '${rec.title}' and its attached bill image will be permanently deleted.") },
+            text = { Text("Warning: '${rec.title}' and its attached bill file will be permanently deleted.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -306,9 +317,9 @@ fun RecordFlowApp(viewModel: RecordFlowViewModel) {
                 modifier = Modifier.padding(innerPadding),
                 accounts = state.bankAccounts,
                 transactions = state.recentTransactions,
-                onImportCsv = { bank ->
-                    bankForCsvImport = bank
-                    csvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                onImportStatement = { bank ->
+                    bankForImport = bank
+                    statementLauncher.launch(arrayOf("application/pdf", "text/csv", "text/comma-separated-values", "text/plain", "*/*"))
                 },
                 onDeleteBank = viewModel::deleteBankAccount
             )
@@ -381,7 +392,7 @@ private fun OverviewTab(
                 Button(onClick = onScanBill, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.DocumentScanner, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("Scan Bill")
+                    Text("Scan Bill / PDF")
                 }
                 OutlinedButton(onClick = onExportBackup, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.Backup, contentDescription = null)
@@ -428,6 +439,8 @@ private fun BillsTab(
             val matchesQuery = query.isBlank() ||
                 rec.title.contains(query, ignoreCase = true) ||
                 rec.merchant.contains(query, ignoreCase = true) ||
+                rec.billedTo.contains(query, ignoreCase = true) ||
+                rec.customFieldsJson.contains(query, ignoreCase = true) ||
                 rec.notes.contains(query, ignoreCase = true)
             matchesCat && matchesQuery
         }
@@ -443,7 +456,7 @@ private fun BillsTab(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search bills, warranties, medical...") },
+                placeholder = { Text("Search bills, customer name, invoice no...") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 singleLine = true
             )
@@ -469,26 +482,38 @@ private fun BillsTab(
 
         if (filtered.isEmpty()) {
             item {
-                Text("No records yet. Tap + to scan an offline bill or add a document.", style = MaterialTheme.typography.bodyMedium)
+                Text("No records yet. Tap + to scan a bill photo or PDF.", style = MaterialTheme.typography.bodyMedium)
             }
         }
 
         items(filtered, key = { it.id }) { rec ->
+            val extraFields = remember(rec.customFieldsJson) { parseCustomFields(rec.customFieldsJson) }
             Card(shape = RoundedCornerShape(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(rec.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${rec.merchant} • ${rec.category.label}", style = MaterialTheme.typography.bodySmall)
-                        Text("${formatDate(rec.recordDateMillis)} • ${rec.paymentSource}", style = MaterialTheme.typography.labelSmall)
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(rec.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("From: ${rec.merchant} • ${rec.category.label}", style = MaterialTheme.typography.bodySmall)
+                            if (rec.billedTo.isNotBlank()) {
+                                Text("Billed To: ${rec.billedTo}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("${formatDate(rec.recordDateMillis)} • ${rec.paymentSource}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(formatInr(rec.amountInr), fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { onDelete(rec) }) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(formatInr(rec.amountInr), fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { onDelete(rec) }) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                    if (extraFields.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        extraFields.forEach { (k, v) ->
+                            Text("$k: $v", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -501,8 +526,8 @@ private fun BillsTab(
 private fun BanksTab(
     modifier: Modifier = Modifier,
     accounts: List<BankAccountEntity>,
-    transactions: List<com.vivek.recordflow.data.local.BankTransactionEntity>,
-    onImportCsv: (BankAccountEntity) -> Unit,
+    transactions: List<BankTransactionEntity>,
+    onImportStatement: (BankAccountEntity) -> Unit,
     onDeleteBank: (BankAccountEntity) -> Unit
 ) {
     LazyColumn(
@@ -515,7 +540,7 @@ private fun BanksTab(
         }
         if (accounts.isEmpty()) {
             item {
-                Text("No bank accounts added yet. Tap + to add an account and import its CSV statement.", style = MaterialTheme.typography.bodySmall)
+                Text("Tap + to add your bank account (HDFC, SBI, ICICI, etc.) and import its PDF or CSV statement.", style = MaterialTheme.typography.bodySmall)
             }
         }
         items(accounts, key = { it.id }) { acc ->
@@ -530,10 +555,10 @@ private fun BanksTab(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { onImportCsv(acc) }) {
+                        OutlinedButton(onClick = { onImportStatement(acc) }) {
                             Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Import CSV")
+                            Text("Import PDF / CSV")
                         }
                         TextButton(onClick = { onDeleteBank(acc) }) {
                             Text("Remove", color = MaterialTheme.colorScheme.error)
@@ -584,7 +609,7 @@ private fun CardsTab(
         }
         if (cards.isEmpty()) {
             item {
-                Text("No credit cards added yet. Tap + to track card limits, spend, and due dates.", style = MaterialTheme.typography.bodySmall)
+                Text("Tap + to scan your credit card or add it manually.", style = MaterialTheme.typography.bodySmall)
             }
         }
         items(cards, key = { it.id }) { card ->
@@ -618,13 +643,15 @@ private fun CardsTab(
 @Composable
 private fun AddBillDialog(
     state: RecordFlowUiState,
-    onScanUri: (Uri) -> Unit,
+    onScanImage: (Uri) -> Unit,
+    onScanPdf: (Uri) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (String, String, RecordCategory, Double, Long, Int?, String, String) -> Unit
+    onSave: (String, String, String, RecordCategory, Double, Long, Int?, String, Map<String, String>, String) -> Unit
 ) {
     val context = LocalContext.current
     var title by remember { mutableStateOf("") }
     var merchant by remember { mutableStateOf("") }
+    var billedTo by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
     var warrantyMonths by remember { mutableStateOf("") }
     var paymentSource by remember { mutableStateOf("Cash / UPI") }
@@ -632,24 +659,39 @@ private fun AddBillDialog(
     var category by remember { mutableStateOf(RecordCategory.BILLS_WARRANTY) }
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
 
+    val dynamicFields = remember { mutableStateListOf<Pair<String, String>>() }
+    var newFieldKey by remember { mutableStateOf("") }
+    var newFieldValue by remember { mutableStateOf("") }
+
     LaunchedEffect(state.lastOcrResult) {
         val ocr = state.lastOcrResult ?: return@LaunchedEffect
-        if (merchant.isBlank() && !ocr.suggestedMerchant.isNullOrBlank()) {
+        if (!ocr.suggestedMerchant.isNullOrBlank()) {
             merchant = ocr.suggestedMerchant
             if (title.isBlank()) title = ocr.suggestedMerchant
         }
-        if (amount.isBlank() && ocr.suggestedAmountInr != null) {
+        if (!ocr.suggestedBilledTo.isNullOrBlank()) {
+            billedTo = ocr.suggestedBilledTo
+        }
+        if (ocr.suggestedAmountInr != null) {
             amount = ocr.suggestedAmountInr.toString()
+        }
+        if (ocr.extractedFields.isNotEmpty()) {
+            dynamicFields.clear()
+            ocr.extractedFields.forEach { (k, v) -> dynamicFields.add(k to v) }
         }
     }
 
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) onScanUri(uri)
+        if (uri != null) onScanImage(uri)
+    }
+
+    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onScanPdf(uri)
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = tempCameraUri
-        if (ok && uri != null) onScanUri(uri)
+        if (ok && uri != null) onScanImage(uri)
     }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -662,32 +704,47 @@ private fun AddBillDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Offline Bill / Doc") },
+        title = { Text("Add Offline Bill / PDF") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Camera")
+                        Text("Camera", maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { galleryLauncher.launch("image/*") },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Gallery")
+                        Text("Gallery", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { pdfLauncher.launch(arrayOf("application/pdf")) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("PDF", maxLines = 1)
                     }
                 }
                 if (state.isScanningOcr) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title (e.g. AC Bill)") }, singleLine = true)
-                OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Shop / Company") }, singleLine = true)
+                OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("From / Sender / Shop") }, singleLine = true)
+                OutlinedTextField(value = billedTo, onValueChange = { billedTo = it }, label = { Text("Billed To (Customer Name)") }, singleLine = true)
                 OutlinedTextField(
                     value = amount,
                     onValueChange = { amount = it },
@@ -700,6 +757,43 @@ private fun AddBillDialog(
                         FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat.label) })
                     }
                 }
+
+                // Flexible Bill-Specific Fields
+                Text("Flexible Fields (Auto + Custom)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                dynamicFields.forEachIndexed { idx, (k, v) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("$k: $v", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = { dynamicFields.removeAt(idx) }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newFieldKey,
+                        onValueChange = { newFieldKey = it },
+                        label = { Text("Field") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newFieldValue,
+                        onValueChange = { newFieldValue = it },
+                        label = { Text("Value") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    IconButton(onClick = {
+                        if (newFieldKey.isNotBlank() && newFieldValue.isNotBlank()) {
+                            dynamicFields.add(newFieldKey.trim() to newFieldValue.trim())
+                            newFieldKey = ""
+                            newFieldValue = ""
+                        }
+                    }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Add Field")
+                    }
+                }
+
                 OutlinedTextField(
                     value = warrantyMonths,
                     onValueChange = { warrantyMonths = it },
@@ -715,7 +809,18 @@ private fun AddBillDialog(
             Button(onClick = {
                 val amt = amount.toDoubleOrNull() ?: 0.0
                 val dateMs = state.lastOcrResult?.suggestedDateMillis ?: System.currentTimeMillis()
-                onSave(title, merchant, category, amt, dateMs, warrantyMonths.toIntOrNull(), paymentSource, notes)
+                onSave(
+                    title,
+                    merchant,
+                    billedTo,
+                    category,
+                    amt,
+                    dateMs,
+                    warrantyMonths.toIntOrNull(),
+                    paymentSource,
+                    dynamicFields.toMap(),
+                    notes
+                )
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -731,13 +836,19 @@ private fun AddBankDialog(
     var lastFour by remember { mutableStateOf("") }
     var accountType by remember { mutableStateOf("Savings") }
     var balance by remember { mutableStateOf("") }
+    val quickBanks = listOf("HDFC", "SBI", "ICICI", "Axis", "Canara", "Kotak")
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Bank Account") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = bankName, onValueChange = { bankName = it }, label = { Text("Bank Name (e.g. HDFC)") }, singleLine = true)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quickBanks.forEach { bank ->
+                        FilterChip(selected = bankName == bank, onClick = { bankName = bank }, label = { Text(bank) })
+                    }
+                }
+                OutlinedTextField(value = bankName, onValueChange = { bankName = it }, label = { Text("Bank Name") }, singleLine = true)
                 OutlinedTextField(
                     value = lastFour,
                     onValueChange = { if (it.length <= 4) lastFour = it },
@@ -749,7 +860,7 @@ private fun AddBankDialog(
                 OutlinedTextField(
                     value = balance,
                     onValueChange = { balance = it },
-                    label = { Text("Current Balance (₹)") },
+                    label = { Text("Opening Balance (₹, optional)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true
                 )
@@ -767,9 +878,12 @@ private fun AddBankDialog(
 
 @Composable
 private fun AddCardDialog(
+    state: RecordFlowUiState,
+    onScanCard: (Uri) -> Unit,
     onDismiss: () -> Unit,
     onSave: (String, String, String, Double, Double, Int, Int) -> Unit
 ) {
+    val context = LocalContext.current
     var cardName by remember { mutableStateOf("") }
     var issuer by remember { mutableStateOf("") }
     var lastFour by remember { mutableStateOf("") }
@@ -777,13 +891,62 @@ private fun AddCardDialog(
     var spend by remember { mutableStateOf("") }
     var billDay by remember { mutableStateOf("1") }
     var dueDay by remember { mutableStateOf("20") }
+    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    LaunchedEffect(state.lastCardOcrResult) {
+        val cardOcr = state.lastCardOcrResult ?: return@LaunchedEffect
+        if (!cardOcr.lastFourDigits.isNullOrBlank()) lastFour = cardOcr.lastFourDigits
+        if (!cardOcr.suggestedIssuer.isNullOrBlank() && issuer.isBlank()) issuer = cardOcr.suggestedIssuer
+        if (!cardOcr.suggestedCardName.isNullOrBlank() && cardName.isBlank()) cardName = cardOcr.suggestedCardName
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) onScanCard(uri)
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = tempCameraUri
+        if (ok && uri != null) onScanCard(uri)
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val uri = createTempScanUri(context)
+            tempCameraUri = uri
+            cameraLauncher.launch(uri)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Credit Card") },
+        title = { Text("Add / Scan Credit Card") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = cardName, onValueChange = { cardName = it }, label = { Text("Card Name (e.g. Millennia)") }, singleLine = true)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Scan Card")
+                    }
+                    OutlinedButton(
+                        onClick = { galleryLauncher.launch("image/*") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Gallery")
+                    }
+                }
+                if (state.isScanningOcr) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                OutlinedTextField(value = cardName, onValueChange = { cardName = it }, label = { Text("Card Name (e.g. HDFC Visa)") }, singleLine = true)
                 OutlinedTextField(value = issuer, onValueChange = { issuer = it }, label = { Text("Bank (e.g. HDFC)") }, singleLine = true)
                 OutlinedTextField(
                     value = lastFour,
@@ -870,6 +1033,20 @@ private fun AddCardSpendDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+private fun parseCustomFields(json: String): Map<String, String> {
+    if (json.isBlank() || json == "{}") return emptyMap()
+    return runCatching {
+        val obj = JSONObject(json)
+        val map = linkedMapOf<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = obj.optString(k)
+        }
+        map
+    }.getOrDefault(emptyMap())
 }
 
 private fun createTempScanUri(context: Context): Uri {

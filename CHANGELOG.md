@@ -1,5 +1,17 @@
 # RecordFlow — Engineering & Fix Log
 
+## [Phase 1.1.0] - 2026-12-08
+### Added & Upgraded (Based on Live Device Testing Feedback)
+- **Smarter Bill OCR & Flexible Columns (`ReceiptTextParser` + Room v2 `MIGRATION_1_2`):**
+  - Extracts **Sender / Merchant** (skipping invoice header noise), **Billed To / Customer Name**, prioritized **Final Total** (ignoring Sub Total), **Date**, and **bottom-of-bill details** (`Invoice No`, `GSTIN`, `Order ID`, `Policy No`, `Vehicle No`, etc.).
+  - Added **Flexible Dynamic Custom Fields (`customFieldsJson`)** so each bill can store its own custom columns (auto-detected + user-editable).
+- **Offline PDF Bill & Bank Statement Support (`pdfbox-android` + `PdfStatementParser`):**
+  - Added **PDF** import button right inside **Add Bill** for accurate text extraction from digital/PDF bills.
+  - Added **Import PDF / CSV** for Bank Accounts + Quick Bank Chips (`HDFC`, `SBI`, `ICICI`, `Axis`, `Canara`, `Kotak`) for fast 2-tap account setup.
+- **Credit Card Camera/Gallery Scan (`CardTextParser`):**
+  - Added **Scan Card** in Add Credit Card — extracts only the **last 4 digits**, **expiry**, and **issuer/network** offline (never stores full card number or CVV).
+- **Unit Tests:** Added `PdfStatementParserTest`, `CardTextParserTest`, and expanded `ReceiptTextParserTest`.
+
 ## [Phase 1.0.0] - 2026-12-08
 ### Added (Core Features & Security)
 - **100% Offline Architecture:** Removed `INTERNET` permission from `AndroidManifest.xml`; set `android:allowBackup="false"`.
